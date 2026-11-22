@@ -235,44 +235,81 @@ function Get-MenuSelection {
 
 
 function Detect-UsernamePattern {
-    # Score five common username patterns against existing OU accounts and return the top match.
+    # Scores five common username patterns by examining how existing OU accounts
+    # were named. For each existing user with GivenName + Surname set, we
+    # construct what their SamAccountName would be under each pattern and check
+    # if it matches reality. The pattern with the most matches wins.
+    # This correctly detects conventions like first.last even when no account
+    # for the new hire exists yet.
     param(
         [string]$FirstName,
         [string]$LastName,
         [string]$TargetOU,
         [System.Management.Automation.PSCredential]$Credential
     )
-    $patterns = [ordered]@{
-        "firstlast"  = "$($FirstName.ToLower())$($LastName.ToLower())"
-        "flast"      = "$($FirstName.Substring(0,1).ToLower())$($LastName.ToLower())"
-        "first.last" = "$($FirstName.ToLower()).$($LastName.ToLower())"
-        "f.last"     = "$($FirstName.Substring(0,1).ToLower()).$($LastName.ToLower())"
-        "lastf"      = "$($LastName.ToLower())$($FirstName.Substring(0,1).ToLower())"
-    }
 
-    $scores = @{}
     $searchParams = @{
         SearchBase   = $TargetOU
         SearchScope  = "OneLevel"
         Filter       = "objectClass -eq 'user'"
-        Properties   = "SamAccountName"
+        Properties   = "SamAccountName","GivenName","Surname"
         Server       = $TargetDC
         Credential   = $Credential
         ErrorAction  = "Stop"
     }
 
+    $scores = @{
+        "firstlast"  = 0
+        "flast"      = 0
+        "first.last" = 0
+        "f.last"     = 0
+        "lastf"      = 0
+    }
+
     try {
-        $existingUsers = Get-ADUser @searchParams
-        foreach ($pattern in $patterns.Keys) {
-            $candidate = $patterns[$pattern]
-            $matchCount = ($existingUsers | Where-Object { $_.SamAccountName -like "$candidate*" }).Count
-            $scores[$pattern] = $matchCount
+        $existingUsers = Get-ADUser @searchParams |
+            Where-Object { $_.GivenName -and $_.Surname }
+
+        foreach ($user in $existingUsers) {
+            $fn = ($user.GivenName -replace "[^a-zA-Z]", "").ToLower()
+            $ln = ($user.Surname   -replace "[^a-zA-Z]", "").ToLower()
+            if (-not $fn -or -not $ln) { continue }
+
+            $candidates = @{
+                "firstlast"  = "$fn$ln"
+                "flast"      = "$($fn[0])$ln"
+                "first.last" = "$fn.$ln"
+                "f.last"     = "$($fn[0]).$ln"
+                "lastf"      = "$ln$($fn[0])"
+            }
+
+            foreach ($pattern in $candidates.Keys) {
+                if ($user.SamAccountName -eq $candidates[$pattern]) {
+                    $scores[$pattern]++
+                }
+            }
         }
+
         $winner = ($scores.GetEnumerator() | Sort-Object -Property Value -Descending | Select-Object -First 1).Key
-        return $patterns[$winner]
+
+        # Build the suggested username for the new hire using the winning pattern
+        $fn = $FirstName.ToLower()
+        $ln = $LastName.ToLower()
+        $suggested = switch ($winner) {
+            "firstlast"  { "$fn$ln" }
+            "flast"      { "$($fn[0])$ln" }
+            "first.last" { "$fn.$ln" }
+            "f.last"     { "$($fn[0]).$ln" }
+            "lastf"      { "$ln$($fn[0])" }
+            default      { "$fn$ln" }
+        }
+
+        Write-Log "Pattern scores: $(($scores.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')" -Level Info
+        return $suggested
+
     } catch {
         Write-Log "Pattern detection failed — defaulting to firstlast: $_" -Level Warn
-        return $patterns["firstlast"]
+        return "$($FirstName.ToLower())$($LastName.ToLower())"
     }
 }
 
