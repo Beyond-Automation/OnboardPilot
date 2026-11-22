@@ -456,7 +456,7 @@ function Invoke-OnboardPilotPreflight {
             $allPassed = $false
         }
     } else {
-        Write-Log "ADSync check skipped (\$UseADConnect = \$false)" -Level Info
+        Write-Log "ADSync check skipped (UseADConnect = false)" -Level Info
     }
 
     # 9 — EXO session active
@@ -759,7 +759,7 @@ if ($UseADConnect) {
         Write-Log "Mailbox not detected within 15 minutes -- EXO DL assignment may be incomplete." -Level Warn
     }
 } else {
-    Write-Log "AD Connect skipped (\$UseADConnect = \$false)." -Level Info
+    Write-Log "AD Connect skipped (UseADConnect = false)." -Level Info
 }
 
 # ==============================================================================
