@@ -134,28 +134,33 @@ function Write-Log {
     }
     Write-Host $consoleMsg -ForegroundColor $color
     if ($script:LogFile) {
-        Add-Content -Path $script:LogFile -Value "[$ts] [$Level] $Message" -Encoding UTF8
+        # Use .NET AppendAllText so log writes are never suppressed by -WhatIf
+        [System.IO.File]::AppendAllText($script:LogFile, "[$ts] [$Level] $Message`r`n", [System.Text.Encoding]::UTF8)
     }
 }
 
 function Write-LogRaw {
     param([string]$Message, [string]$Color = "White")
     Write-Host $Message -ForegroundColor $Color
-    if ($script:LogFile) { Add-Content -Path $script:LogFile -Value $Message -Encoding UTF8 }
+    if ($script:LogFile) {
+        [System.IO.File]::AppendAllText($script:LogFile, "$Message`r`n", [System.Text.Encoding]::UTF8)
+    }
 }
 
 function Write-Divider {
     param([string]$Color = "Cyan")
     $line = "================================================================="
     Write-Host $line -ForegroundColor $Color
-    if ($script:LogFile) { Add-Content -Path $script:LogFile -Value $line -Encoding UTF8 }
+    if ($script:LogFile) {
+        [System.IO.File]::AppendAllText($script:LogFile, "$line`r`n", [System.Text.Encoding]::UTF8)
+    }
 }
 
 function Confirm-Action {
     param([string]$Prompt)
     $response = Read-Host "`n$Prompt [Y/N]"
     if ($script:LogFile) {
-        Add-Content -Path $script:LogFile -Value "[$(Get-Date -Format 'HH:mm:ss')] [PROMPT] $Prompt => $($response.Trim().ToUpper())" -Encoding UTF8
+        [System.IO.File]::AppendAllText($script:LogFile, "[$(Get-Date -Format 'HH:mm:ss')] [PROMPT] $Prompt => $($response.Trim().ToUpper())`r`n", [System.Text.Encoding]::UTF8)
     }
     return ($response.Trim() -eq "Y" -or $response.Trim() -eq "y")
 }
@@ -167,7 +172,7 @@ function Get-ADAdminCredential {
     $adUsername = Read-Host "  AD Username (DOMAIN\user or user@domain.com)"
     $adPassword = Read-Host "  AD Password" -AsSecureString
     if ($script:LogFile) {
-        Add-Content -Path $script:LogFile -Value "[$(Get-Date -Format 'HH:mm:ss')] [Info] AD credentials entered for: $adUsername" -Encoding UTF8
+        [System.IO.File]::AppendAllText($script:LogFile, "[$(Get-Date -Format 'HH:mm:ss')] [Info] AD credentials entered for: $adUsername`r`n", [System.Text.Encoding]::UTF8)
     }
     return New-Object System.Management.Automation.PSCredential($adUsername, $adPassword)
 }
@@ -498,11 +503,14 @@ Write-Divider
 # --- Log file setup ---
 if (-not (Test-Path $LogRoot)) { New-Item -ItemType Directory -Path $LogRoot -Force | Out-Null }
 $script:LogFile = Join-Path $LogRoot ("OnboardPilot-{0}.log" -f (Get-Date -Format "yyyyMMdd-HHmmss"))
-Add-Content -Path $script:LogFile -Value ("=" * 65) -Encoding UTF8
-Add-Content -Path $script:LogFile -Value "OnboardPilot Session Started: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -Encoding UTF8
-Add-Content -Path $script:LogFile -Value "WhatIf: $($WhatIfPreference.ToString())" -Encoding UTF8
-Add-Content -Path $script:LogFile -Value "PreflightOnly: $($PreflightOnly.ToString())" -Encoding UTF8
-Add-Content -Path $script:LogFile -Value ("=" * 65) -Encoding UTF8
+$logHeader = @(
+    "=" * 65
+    "OnboardPilot Session Started: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+    "WhatIf: $($WhatIfPreference.ToString())"
+    "PreflightOnly: $($PreflightOnly.ToString())"
+    "=" * 65
+) -join "`r`n"
+[System.IO.File]::WriteAllText($script:LogFile, "$logHeader`r`n", [System.Text.Encoding]::UTF8)
 
 Write-Log "Log: $script:LogFile" -Level Info
 
