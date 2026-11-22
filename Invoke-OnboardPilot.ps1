@@ -55,10 +55,10 @@ param(
 # ==============================================================================
 
 # --- Target domain controller (required) ---
-$TargetDC = "YOUR-DC-HOSTNAME"
+$TargetDC = "OffboardPilot-DC01"
 
 # --- UPN suffix (required) ---
-$UPNSuffix = "yourdomain.com"
+$UPNSuffix = "offboardpilot.test"
 
 # --- AD Connect (Azure AD Connect / Microsoft Entra Connect) ---
 # Set $UseADConnect = $true only if your environment runs AD Connect.
@@ -91,8 +91,7 @@ $Departments = @(
 # Key = site display name shown to technician
 # Value = full Distinguished Name of the Users OU for that site
 $SiteOUMap = [ordered]@{
-    "Headquarters"  = "OU=Users,OU=HQ,DC=yourdomain,DC=local"
-    "Branch Office" = "OU=Users,OU=Branch,DC=yourdomain,DC=local"
+    "Lab HQ" = "OU=DemoUsers,DC=offboardpilot,DC=test"
 }
 
 # --- AD-synced Distribution List map (optional) ---
