@@ -40,6 +40,9 @@
 #  Fix 10 - Removed erroneous pre-license mailbox poll from Section 6;
 #            mailbox can only provision after M365 license is assigned,
 #            so the poll belongs exclusively in Section 9
+#  Fix 11 - Replaced WinRM-based AADConnectProvisioningAgent restart with
+#            a Microsoft Graph API sync trigger; eliminates TrustedHosts
+#            and domain-join requirements for the Cloud Sync kick
 # ==============================================================================
 
 #Requires -Version 7.0
@@ -869,18 +872,37 @@ if (-not $WhatIfPreference) {
             Write-Log "Entra sync must be triggered manually before proceeding." -Level Warn
         }
     } else {
-        # Entra Cloud Sync — restart provisioning agent to kick a sync cycle.
-        # AADConnectProvisioningAgent is the Cloud Sync runtime; restart forces
-        # an immediate sync rather than waiting for the next scheduled interval.
-        Write-Log "Triggering Entra Cloud Sync by restarting AADConnectProvisioningAgent on $TargetDC..." -Level Info
+        # Entra Cloud Sync — trigger an immediate sync cycle via Microsoft Graph API.
+        # This avoids any WinRM/TrustedHosts dependency on the DC and works from any
+        # workstation that has an active Graph connection. The approach:
+        #   1. Find the Cloud Sync service principal (by AppId)
+        #   2. Get its active provisioning job
+        #   3. POST a /start request to force an immediate cycle
+        # Non-fatal if it fails — polling will catch the user on the natural sync schedule.
+        Write-Log "Triggering Entra Cloud Sync cycle via Microsoft Graph API..." -Level Info
         try {
-            Invoke-Command -ComputerName $TargetDC -Credential $ADCredential -ScriptBlock {
-                Restart-Service -Name "AADConnectProvisioningAgent" -Force -ErrorAction Stop
-            } -ErrorAction Stop
-            Write-Log "Entra Cloud Sync agent restarted — sync cycle initiated." -Level Success
+            # Cloud Sync agent app ID is fixed across all tenants
+            $cloudSyncAppId = '6bf85cfa-ac8a-4be5-b5de-425a0d0dc016'
+            $sp = Get-MgServicePrincipal -Filter "appId eq '$cloudSyncAppId'" -ErrorAction Stop |
+                  Select-Object -First 1
+            if (-not $sp) { throw "Cloud Sync service principal not found in this tenant." }
+
+            # Get the active provisioning job for this service principal
+            $job = Get-MgServicePrincipalSynchronizationJob -ServicePrincipalId $sp.Id -ErrorAction Stop |
+                   Where-Object { $_.Schedule.State -ne 'Disabled' } |
+                   Select-Object -First 1
+            if (-not $job) { throw "No active Cloud Sync provisioning job found." }
+
+            # Trigger an immediate sync cycle
+            Invoke-MgServicePrincipalSynchronizationJobOnDemand `
+                -ServicePrincipalId $sp.Id `
+                -SynchronizationJobId $job.Id `
+                -ErrorAction Stop | Out-Null
+
+            Write-Log "Entra Cloud Sync cycle triggered via Graph API." -Level Success
         } catch {
             # Non-fatal — Cloud Sync runs on its own schedule; polling will catch the user.
-            Write-Log "Could not restart Cloud Sync agent on $TargetDC`: $_" -Level Warn
+            Write-Log "Could not trigger Cloud Sync via Graph: $_" -Level Warn
             Write-Log "Proceeding — will poll for Entra account appearance." -Level Info
         }
     }
