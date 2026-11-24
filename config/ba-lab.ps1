@@ -11,15 +11,11 @@
 # ==============================================================================
 
 $TargetDC        = "OffboardPilot-DC01"
-$UPNSuffix       = "offboardpilot.test"
+$UPNSuffix       = "beyondautomation.io"
 $UseADConnect    = $false
 $ADConnectHost   = ""
 
 $LogRoot         = "C:\Scripts\Logs\OnboardPilot"
-
-# Application license groups (not configured in lab)
-$AdobeGroupDN    = ""
-$CodeTwoGroupDN  = ""
 
 $Departments = @(
     "Engineering"
@@ -41,9 +37,14 @@ $ADSyncedDLMap = @{
     "Org-Wide" = @()
 }
 
-# EXO DL site filtering (not used in lab — no EXO tenant)
+# EXO DL site filtering (not used in lab — no EXO DLs configured)
 $EXOSiteAttribute = ""
 $EXOHubSites      = @()
 
 # Custom Notes field (not used in lab)
 $CustomNotesLabel = ""
+
+# Default groups — every new hire in the lab is auto-added to BA-AllStaff
+$DefaultGroups = @(
+    "CN=BA-AllStaff,OU=Groups,DC=offboardpilot,DC=test"
+)

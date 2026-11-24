@@ -21,8 +21,8 @@
 # FIXES PRESENT IN THIS VERSION (inherited from production reference):
 #   Fix 1 - ADSync fires via Invoke-Command on $ADConnectHost/$TargetDC,
 #            not on the local machine running the script
-#   Fix 2 - AD Connect sync and EXO account poll always run; not gated on
-#            DL count or any other condition
+#   Fix 2 - Entra poll and mailbox poll always run in Section 9; not
+#            gated on DL count or any other condition
 #   Fix 3 - Mailbox poll uses Get-Mailbox (confirms full provisioning),
 #            not Get-User (which appears before mailbox is ready)
 #   Fix 4 - Replaced Y/N mailbox-confirm prompt with programmatic
@@ -37,46 +37,28 @@
 #            SearchScope OneLevel to prevent cross-site group contamination
 #   Fix 9 - EXO session check uses TokenStatus eq 'Active' (not the
 #            deprecated IsEopSession property)
+#  Fix 10 - Removed erroneous pre-license mailbox poll from Section 6;
+#            mailbox can only provision after M365 license is assigned,
+#            so the poll belongs exclusively in Section 9
 # ==============================================================================
 
-#Requires -Version 5.1
+#Requires -Version 7.0
 
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    # Run environment checks only -- no intake, no account creation.
     [switch]$PreflightOnly
 )
 
 # ==============================================================================
 # CONFIGURATION
-# All environment-specific values live in this block. No organization-specific
-# literals appear elsewhere in the script body. Update this section when
-# deploying to a new environment. See config/sample-config.ps1 for examples.
 # ==============================================================================
 
-# --- Target domain controller (required) ---
-$TargetDC = "OffboardPilot-DC01"
-
-# --- UPN suffix (required) ---
-$UPNSuffix = "offboardpilot.test"
-
-# --- AD Connect (Azure AD Connect / Microsoft Entra Connect) ---
-# Set $UseADConnect = $true only if your environment runs AD Connect.
-$UseADConnect = $false
-
-# --- AD Connect host (optional) ---
-# Leave empty to run ADSync on $TargetDC itself.
+$TargetDC      = "OffboardPilot-DC01"
+$UPNSuffix     = "beyondautomation.io"
+$UseADConnect  = $false
 $ADConnectHost = ""
+$LogRoot       = "C:\Scripts\Logs\OnboardPilot"
 
-# --- Log root path ---
-$LogRoot = "C:\Scripts\Logs\OnboardPilot"
-
-# --- Optional application license AD groups ---
-# Set to "" or $null to skip the prompt for that application entirely.
-$AdobeGroupDN   = ""    # e.g. "CN=Adobe-Acrobat-Pro,OU=Groups,DC=domain,DC=local"
-$CodeTwoGroupDN = ""    # e.g. "CN=CodeTwoSignatures,OU=Groups,DC=domain,DC=local"
-
-# --- Valid departments ---
 $Departments = @(
     "Engineering"
     "Finance"
@@ -87,32 +69,26 @@ $Departments = @(
     "Sales"
 )
 
-# --- Site OU map (required) ---
-# Key = site display name shown to technician
-# Value = full Distinguished Name of the Users OU for that site
 $SiteOUMap = [ordered]@{
     "Lab HQ" = "OU=DemoUsers,DC=offboardpilot,DC=test"
 }
 
-# --- AD-synced Distribution List map (optional) ---
-# "Org-Wide" is always offered to every site. Other keys match $SiteOUMap.
 $ADSyncedDLMap = @{
     "Org-Wide" = @(
         # [PSCustomObject]@{ DisplayName = "All Staff"; PrimarySmtpAddress = "allstaff@yourdomain.com" }
     )
 }
 
-# --- EXO Distribution List site-tag attribute ---
-# Leave empty ("") to skip EXO DL site filtering.
 $EXOSiteAttribute = "CustomAttribute1"
+$EXOHubSites      = @()
+$CustomNotesLabel = ""
 
-# --- Hub sites (see all EXO DLs) ---
-# Sites listed here see ALL tagged EXO DLs with the tag value visible.
-$EXOHubSites = @()    # e.g. @("Headquarters")
-
-# --- Custom Notes field (optional) ---
-# If non-empty, prompts for a value written to the AD user's 'info' attribute.
-$CustomNotesLabel = ""  # e.g. "Employee Badge PIN"
+# --- Default groups (optional) ---
+# Full Distinguished Names of AD groups every new hire joins automatically.
+# Populated silently before the interactive group-selection menu.
+# Leave empty (@()) to skip automatic group assignment entirely.
+# Example: @("CN=All-Staff,OU=Groups,DC=contoso,DC=com")
+$DefaultGroups = @()
 
 # ==============================================================================
 # HELPER FUNCTIONS
@@ -134,7 +110,6 @@ function Write-Log {
     }
     Write-Host $consoleMsg -ForegroundColor $color
     if ($script:LogFile) {
-        # Use .NET AppendAllText so log writes are never suppressed by -WhatIf
         [System.IO.File]::AppendAllText($script:LogFile, "[$ts] [$Level] $Message`r`n", [System.Text.Encoding]::UTF8)
     }
 }
@@ -166,7 +141,6 @@ function Confirm-Action {
 }
 
 function Get-ADAdminCredential {
-    # Collects AD credentials interactively. Never written to disk.
     Write-Host ""
     Write-Host "  Enter your AD admin credentials:" -ForegroundColor Yellow
     $adUsername = Read-Host "  AD Username (DOMAIN\user or user@domain.com)"
@@ -233,14 +207,7 @@ function Get-MenuSelection {
     }
 }
 
-
 function Detect-UsernamePattern {
-    # Scores five common username patterns by examining how existing OU accounts
-    # were named. For each existing user with GivenName + Surname set, we
-    # construct what their SamAccountName would be under each pattern and check
-    # if it matches reality. The pattern with the most matches wins.
-    # This correctly detects conventions like first.last even when no account
-    # for the new hire exists yet.
     param(
         [string]$FirstName,
         [string]$LastName,
@@ -292,7 +259,6 @@ function Detect-UsernamePattern {
 
         $winner = ($scores.GetEnumerator() | Sort-Object -Property Value -Descending | Select-Object -First 1).Key
 
-        # Build the suggested username for the new hire using the winning pattern
         $fn = $FirstName.ToLower()
         $ln = $LastName.ToLower()
         $suggested = switch ($winner) {
@@ -314,17 +280,13 @@ function Detect-UsernamePattern {
 }
 
 function Get-EXODistributionLists {
-    # Returns all EXO-native DLs tagged with the site's $EXOSiteAttribute value,
-    # plus any org-wide DLs (no attribute filter).
     param([string]$SiteTag)
     $dlList = @()
-
     if ($EXOSiteAttribute -and $SiteTag) {
         $tagged = Get-DistributionGroup -ResultSize Unlimited -ErrorAction SilentlyContinue |
             Where-Object { $_.CustomAttribute1 -eq $SiteTag }
         $dlList += $tagged
     }
-
     return $dlList
 }
 
@@ -375,23 +337,12 @@ function Get-ADSyncedDLsForSite {
         [System.Management.Automation.PSCredential]$Credential
     )
     $dlEntries = @()
-
-    # Org-wide entries always included
-    if ($ADSyncedDLMap.ContainsKey("Org-Wide")) {
-        $dlEntries += $ADSyncedDLMap["Org-Wide"]
-    }
-
-    # Site-specific entries
-    if ($ADSyncedDLMap.ContainsKey($SiteName)) {
-        $dlEntries += $ADSyncedDLMap[$SiteName]
-    }
-
+    if ($ADSyncedDLMap.ContainsKey("Org-Wide")) { $dlEntries += $ADSyncedDLMap["Org-Wide"] }
+    if ($ADSyncedDLMap.ContainsKey($SiteName))  { $dlEntries += $ADSyncedDLMap[$SiteName] }
     return $dlEntries
 }
 
 function Invoke-OnboardPilotPreflight {
-    # Runs 11 read-only checks. Returns $true if all pass, $false otherwise.
-    # This function never modifies AD, EXO, or the file system.
     param([System.Management.Automation.PSCredential]$Credential)
 
     Write-Divider
@@ -426,7 +377,7 @@ function Invoke-OnboardPilotPreflight {
 
     # 4 — Log root writable
     try {
-        if (-not (Test-Path $LogRoot)) { New-Item -ItemType Directory -Path $LogRoot -Force | Out-Null }
+        if (-not (Test-Path $LogRoot)) { New-Item -ItemType Directory -Path $LogRoot -Force | Out-Null } # ShouldProcess-exempt: log dir must exist for WhatIf run to produce output
         $testFile = Join-Path $LogRoot "preflight-write-test.tmp"
         [IO.File]::WriteAllText($testFile, "ok")
         Remove-Item $testFile -Force
@@ -457,22 +408,13 @@ function Invoke-OnboardPilotPreflight {
         }
     }
 
-    # 7 — App group DNs valid (if configured)
-    foreach ($appEntry in @(
-        @{ Name = "Adobe";   DN = $AdobeGroupDN   }
-        @{ Name = "CodeTwo"; DN = $CodeTwoGroupDN  }
-    )) {
-        if ([string]::IsNullOrWhiteSpace($appEntry.DN)) {
-            Write-Log "$($appEntry.Name) group: not configured (optional)" -Level Info
-            continue
-        }
-        try {
-            $null = Get-ADGroup -Identity $appEntry.DN -Server $TargetDC -Credential $Credential -ErrorAction Stop
-            Write-Log "$($appEntry.Name) group found: $($appEntry.DN)" -Level Success
-        } catch {
-            Write-Log "$($appEntry.Name) group DN invalid: $($appEntry.DN)" -Level Error
-            $allPassed = $false
-        }
+    # 7 — Graph connectivity
+    try {
+        $null = Get-MgContext -ErrorAction Stop
+        Write-Log "Microsoft Graph context available." -Level Success
+    } catch {
+        Write-Log "Microsoft Graph not connected — run Connect-MgGraph before launching OnboardPilot." -Level Error
+        $allPassed = $false
     }
 
     # 8 — ADSync module on target host (only when UseADConnect = $true)
@@ -509,10 +451,10 @@ function Invoke-OnboardPilotPreflight {
         Write-Log "EXO session check failed: $_" -Level Warn
     }
 
-    # 10 — Username conflict check (sample only -- full check runs at intake)
+    # 10 — Username conflict check (runs interactively at intake)
     Write-Log "Username conflict check: runs interactively at new-hire intake" -Level Info
 
-    # 11 — Log write test (covered by check 4 above)
+    # 11 — Log write test (covered by check 4)
     Write-Log "Log write test: validated in check 4" -Level Info
 
     Write-Divider
@@ -538,7 +480,7 @@ Write-LogRaw "         Beyond Automation" "Gray"
 Write-Divider
 
 # --- Log file setup ---
-if (-not (Test-Path $LogRoot)) { New-Item -ItemType Directory -Path $LogRoot -Force | Out-Null }
+if (-not (Test-Path $LogRoot)) { New-Item -ItemType Directory -Path $LogRoot -Force | Out-Null } # ShouldProcess-exempt: log dir required before any output, including WhatIf runs
 $script:LogFile = Join-Path $LogRoot ("OnboardPilot-{0}.log" -f (Get-Date -Format "yyyyMMdd-HHmmss"))
 $logHeader = @(
     "=" * 65
@@ -548,10 +490,43 @@ $logHeader = @(
     "=" * 65
 ) -join "`r`n"
 [System.IO.File]::WriteAllText($script:LogFile, "$logHeader`r`n", [System.Text.Encoding]::UTF8)
-
 Write-Log "Log: $script:LogFile" -Level Info
 
-# --- Collect AD credentials (needed for preflight and provisioning) ---
+# --- Ensure Exchange Online session is active ---
+Write-Log "Checking Exchange Online session..." -Level Info
+$exoSession = Get-ConnectionInformation -ErrorAction SilentlyContinue | Where-Object { $_.State -eq 'Connected' }
+if (-not $exoSession) {
+    Write-Log "No active EXO session detected. Connecting to Exchange Online..." -Level Warn
+    try {
+        Connect-ExchangeOnline -ShowBanner:$false -ErrorAction Stop
+        Write-Log "Exchange Online connected." -Level Success
+    } catch {
+        Write-Log "Failed to connect to Exchange Online: $_" -Level Error
+        Write-Log "EXO is required for mailbox provisioning polling. Exiting." -Level Error
+        exit 1
+    }
+} else {
+    Write-Log "Exchange Online session active." -Level Success
+}
+
+# --- Ensure Microsoft Graph session is active ---
+Write-Log "Checking Microsoft Graph session..." -Level Info
+$mgContext = Get-MgContext -ErrorAction SilentlyContinue
+if (-not $mgContext) {
+    Write-Log "No active Graph session detected. Connecting to Microsoft Graph..." -Level Warn
+    try {
+        Connect-MgGraph -Scopes "User.Read.All","Directory.ReadWrite.All" -NoWelcome -ErrorAction Stop
+        Write-Log "Microsoft Graph connected." -Level Success
+    } catch {
+        Write-Log "Failed to connect to Microsoft Graph: $_" -Level Error
+        Write-Log "Graph is required for Entra sync polling. Exiting." -Level Error
+        exit 1
+    }
+} else {
+    Write-Log "Microsoft Graph session active (Account: $($mgContext.Account))." -Level Success
+}
+
+# --- Collect AD credentials ---
 $ADCredential = Get-ADAdminCredential
 
 # --- Preflight ---
@@ -601,12 +576,10 @@ if ($managerInput) {
     }
 }
 
-# Site selection
-$SiteKeys   = @($SiteOUMap.Keys)
+$SiteKeys     = @($SiteOUMap.Keys)
 $SelectedSite = Get-MenuSelection "Select Site / Location" $SiteKeys
-$TargetOU   = $SiteOUMap[$SelectedSite]
+$TargetOU     = $SiteOUMap[$SelectedSite]
 
-# Custom Notes
 $CustomNotes = ""
 if ($CustomNotesLabel) {
     $CustomNotes = Get-OptionalInput "  $CustomNotesLabel"
@@ -631,14 +604,13 @@ if (-not $confirmUser) {
     $DetectedUsername = Get-RequiredInput "  Enter SamAccountName manually"
 }
 
-# Fix 5 — Length is calculated on the sanitized string
+# Fix 5 — Length calculated on sanitized string
 $SamAccountName = $DetectedUsername.Substring(0, [Math]::Min(20, $DetectedUsername.Length))
 $UPN = "$SamAccountName@$UPNSuffix"
 
 Write-Log "SamAccountName: $SamAccountName" -Level Info
 Write-Log "UPN: $UPN" -Level Info
 
-# Check for existing account
 $existingUser = Get-ADUser -Filter { SamAccountName -eq $SamAccountName } `
     -Server $TargetDC -Credential $ADCredential -ErrorAction SilentlyContinue
 if ($existingUser) {
@@ -685,8 +657,8 @@ $newUserParams = @{
     Credential            = $ADCredential
     ErrorAction           = "Stop"
 }
-if ($ManagerDN)   { $newUserParams["Manager"]    = $ManagerDN }
-if ($CustomNotes) { $newUserParams["OtherAttributes"] = @{ info = $CustomNotes } }
+if ($ManagerDN)   { $newUserParams["Manager"]          = $ManagerDN }
+if ($CustomNotes) { $newUserParams["OtherAttributes"]  = @{ info = $CustomNotes } }
 
 if ($PSCmdlet.ShouldProcess($DisplayName, "Create AD user '$SamAccountName' in $TargetOU")) {
     try {
@@ -715,10 +687,10 @@ Write-Divider
 Write-Log "SECTION 5 — AD Security Group Assignments" -Level Header
 Write-Divider
 
-# Derive Groups OU from site OU DN (Fix 8 -- OneLevel search, not Subtree)
-$ouParts = $TargetOU -split ","
+# Fix 8 — Derive Groups OU; OneLevel search prevents cross-site contamination
+$ouParts    = $TargetOU -split ","
 $domainPart = ($ouParts | Where-Object { $_ -match "^DC=" }) -join ","
-$groupsOU = "OU=Groups,$domainPart"
+$groupsOU   = "OU=Groups,$domainPart"
 
 $groupSearchParams = @{
     SearchBase   = $groupsOU
@@ -729,6 +701,28 @@ $groupSearchParams = @{
     Credential   = $ADCredential
     ErrorAction  = "SilentlyContinue"
 }
+
+# --- Auto-assign default groups (silent, no technician prompt) ---
+# $DefaultGroups holds DNs configured by the admin — every new hire gets these.
+if ($DefaultGroups.Count -gt 0) {
+    Write-Log "Adding $SamAccountName to $($DefaultGroups.Count) default group(s)..." -Level Info
+    foreach ($defaultDN in $DefaultGroups) {
+        if ($PSCmdlet.ShouldProcess($SamAccountName, "Add to default group '$defaultDN'")) {
+            try {
+                Add-ADGroupMember -Identity $defaultDN -Members $SamAccountName `
+                    -Server $TargetDC -Credential $ADCredential -ErrorAction Stop
+                Write-Log "Auto-added to default group: $defaultDN" -Level Success
+            } catch {
+                Write-Log "Failed to add to default group '$defaultDN': $_" -Level Error
+            }
+        } else {
+            Write-Log "[WhatIf] Would auto-add $SamAccountName to default group: $defaultDN" -Level Warn
+        }
+    }
+} else {
+    Write-Log "No default groups configured -- skipping auto-assignment." -Level Info
+}
+
 $availableGroups = @(Get-ADGroup @groupSearchParams | Sort-Object Name | Select-Object -ExpandProperty Name)
 
 if ($availableGroups.Count -gt 0) {
@@ -758,7 +752,7 @@ Write-Log "SECTION 6 — AD Connect Delta Sync" -Level Header
 Write-Divider
 
 if ($UseADConnect) {
-    # Fix 1 -- Sync runs on the ADConnect host via Invoke-Command
+    # Fix 1 — Sync runs on ADConnect host via Invoke-Command
     $syncHost = if ($ADConnectHost) { $ADConnectHost } else { $TargetDC }
 
     if ($PSCmdlet.ShouldProcess($syncHost, "Invoke AD Connect delta sync")) {
@@ -774,27 +768,7 @@ if ($UseADConnect) {
     } else {
         Write-Log "[WhatIf] Would trigger AD Connect delta sync on: $syncHost" -Level Warn
     }
-
-    # Fix 2 -- Poll always runs; not gated on any condition
-    # Fix 3 -- Uses Get-Mailbox, not Get-User
-    Write-Log "Polling for Exchange Online mailbox provisioning..." -Level Info
-    $mailboxReady = $false
-    $pollTimeout  = (Get-Date).AddMinutes(15)
-
-    while ((Get-Date) -lt $pollTimeout -and -not $mailboxReady) {
-        try {
-            $mbx = Get-Mailbox -Identity $UPN -ErrorAction Stop
-            if ($mbx) { $mailboxReady = $true }
-        } catch {
-            Start-Sleep -Seconds 30
-        }
-    }
-    # Fix 4 -- No Y/N mailbox confirm; programmatic poll above replaces it
-    if ($mailboxReady) {
-        Write-Log "Mailbox provisioned: $UPN" -Level Success
-    } else {
-        Write-Log "Mailbox not detected within 15 minutes -- EXO DL assignment may be incomplete." -Level Warn
-    }
+    # Entra poll, license assignment, and mailbox verification are handled in Section 9.
 } else {
     Write-Log "AD Connect skipped (UseADConnect = false)." -Level Info
 }
@@ -825,7 +799,6 @@ if ($exoDLs.Count -gt 0) {
     Write-Log "No EXO DLs configured for site '$SelectedSite' -- skipping." -Level Info
 }
 
-# Hub sites see all tagged EXO DLs
 if ($EXOHubSites -contains $SelectedSite) {
     Write-Log "Hub site: all tagged EXO DLs already included above." -Level Info
 }
@@ -841,10 +814,10 @@ $adSyncedDLs = Get-ADSyncedDLsForSite -SiteName $SelectedSite -Credential $ADCre
 if ($adSyncedDLs.Count -gt 0) {
     $chosenSyncedDLs = Show-DLChecklist "Select AD-synced Distribution Lists to join:" $adSyncedDLs
     foreach ($dl in $chosenSyncedDLs) {
-        # Fix 7 -- Fallback to Name search if mail attribute absent
+        # Fix 7 — Fallback to Name search if mail attribute absent
         $adGroupParams = @{
-            Server     = $TargetDC
-            Credential = $ADCredential
+            Server      = $TargetDC
+            Credential  = $ADCredential
             ErrorAction = "Stop"
         }
         try {
@@ -874,31 +847,115 @@ if ($adSyncedDLs.Count -gt 0) {
 }
 
 # ==============================================================================
-# SECTION 9 — APPLICATION LICENSE GROUPS
+# SECTION 9 — ENTRA SYNC + M365 LICENSE ASSIGNMENT
 # ==============================================================================
 Write-Divider
-Write-Log "SECTION 9 — Application License Group Assignment" -Level Header
+Write-Log "SECTION 9 — Entra ID Sync and M365 License Assignment" -Level Header
 Write-Divider
 
-foreach ($appEntry in @(
-    @{ Name = "Adobe";   GroupDN = $AdobeGroupDN   }
-    @{ Name = "CodeTwo"; GroupDN = $CodeTwoGroupDN  }
-)) {
-    if ([string]::IsNullOrWhiteSpace($appEntry.GroupDN)) { continue }
+if (-not $WhatIfPreference) {
 
-    if (Confirm-Action "Add $SamAccountName to $($appEntry.Name) license group?") {
-        if ($PSCmdlet.ShouldProcess($SamAccountName, "Add to $($appEntry.Name) group")) {
-            try {
-                Add-ADGroupMember -Identity $appEntry.GroupDN -Members $SamAccountName `
-                    -Server $TargetDC -Credential $ADCredential -ErrorAction Stop
-                Write-Log "Added to $($appEntry.Name) group." -Level Success
-            } catch {
-                Write-Log "Failed to add to $($appEntry.Name) group: $_" -Level Error
-            }
-        } else {
-            Write-Log "[WhatIf] Would add $SamAccountName to $($appEntry.Name) group." -Level Warn
+    if ($UseADConnect) {
+        $syncHost = if ($ADConnectHost) { $ADConnectHost } else { $TargetDC }
+        Write-Log "Triggering AD Connect delta sync on $syncHost..." -Level Info
+        try {
+            Invoke-Command -ComputerName $syncHost -Credential $ADCredential -ScriptBlock {
+                Import-Module ADSync -ErrorAction Stop
+                Start-ADSyncSyncCycle -PolicyType Delta | Out-Null
+            } -ErrorAction Stop
+            Write-Log "AD Connect delta sync triggered." -Level Success
+        } catch {
+            Write-Log "Failed to trigger AD Connect sync: $_" -Level Error
+            Write-Log "Entra sync must be triggered manually before proceeding." -Level Warn
+        }
+    } else {
+        # Entra Cloud Sync — restart provisioning agent to kick a sync cycle.
+        # AADConnectProvisioningAgent is the Cloud Sync runtime; restart forces
+        # an immediate sync rather than waiting for the next scheduled interval.
+        Write-Log "Triggering Entra Cloud Sync by restarting AADConnectProvisioningAgent on $TargetDC..." -Level Info
+        try {
+            Invoke-Command -ComputerName $TargetDC -Credential $ADCredential -ScriptBlock {
+                Restart-Service -Name "AADConnectProvisioningAgent" -Force -ErrorAction Stop
+            } -ErrorAction Stop
+            Write-Log "Entra Cloud Sync agent restarted — sync cycle initiated." -Level Success
+        } catch {
+            # Non-fatal — Cloud Sync runs on its own schedule; polling will catch the user.
+            Write-Log "Could not restart Cloud Sync agent on $TargetDC`: $_" -Level Warn
+            Write-Log "Proceeding — will poll for Entra account appearance." -Level Info
         }
     }
+
+    # --- Poll until user appears in Entra ID ---
+    Write-Log "Polling for $UPN to appear in Entra ID (timeout: 10 minutes)..." -Level Info
+    $entraMaxWait  = 600
+    $entraInterval = 20
+    $entraElapsed  = 0
+    $entraFound    = $false
+
+    while ($entraElapsed -lt $entraMaxWait) {
+        try {
+            $entraUser = Get-MgUser -UserId $UPN -ErrorAction SilentlyContinue
+            if ($entraUser) {
+                $entraFound = $true
+                Write-Log "User $UPN confirmed in Entra ID after $entraElapsed seconds." -Level Success
+                break
+            }
+        } catch { }
+        Start-Sleep -Seconds $entraInterval
+        $entraElapsed += $entraInterval
+        Write-Log "Still waiting for Entra sync... ($entraElapsed / $entraMaxWait seconds)" -Level Info
+    }
+
+    if (-not $entraFound) {
+        Write-Log "Entra sync timed out after 10 minutes for $UPN." -Level Error
+        Write-Log "Verify Cloud Sync / AD Connect is running, then assign the M365 license manually." -Level Warn
+    } else {
+
+        # --- Prompt technician to assign M365 license ---
+        Write-Host ""
+        Write-Divider
+        Write-LogRaw "  ACTION REQUIRED — ASSIGN M365 LICENSE NOW" "Yellow"
+        Write-Divider
+        Write-Host ""
+        Write-Host "  1. Open: https://admin.microsoft.com" -ForegroundColor Cyan
+        Write-Host "  2. Go to: Users > Active Users > $UPN" -ForegroundColor Cyan
+        Write-Host "  3. Click 'Licenses and apps' and assign the appropriate M365 license." -ForegroundColor Cyan
+        Write-Host "  4. Save changes, then return here and press Enter." -ForegroundColor Cyan
+        Write-Host ""
+        Write-Log "Paused — waiting for technician to assign M365 license." -Level Info
+        Read-Host "Press Enter when the license has been assigned"
+        Write-Log "Technician confirmed M365 license assigned. Polling for mailbox provisioning..." -Level Info
+
+        # --- Poll Get-Mailbox until mailbox is provisioned ---
+        Write-Host ""
+        Write-Host "  Waiting for mailbox to provision (typically 1-3 minutes)..." -ForegroundColor Gray
+        $mbxMaxWait   = 300
+        $mbxInterval  = 20
+        $mbxElapsed   = 0
+        $mailboxReady = $false
+
+        while ($mbxElapsed -lt $mbxMaxWait) {
+            try {
+                $mbxCheck = Get-Mailbox -Identity $UPN -ErrorAction SilentlyContinue
+                if ($mbxCheck) {
+                    $mailboxReady = $true
+                    Write-Log "Mailbox provisioned for $UPN after $mbxElapsed seconds." -Level Success
+                    break
+                }
+            } catch { }
+            Start-Sleep -Seconds $mbxInterval
+            $mbxElapsed += $mbxInterval
+            Write-Log "Waiting for mailbox... ($mbxElapsed / $mbxMaxWait seconds)" -Level Info
+        }
+
+        if (-not $mailboxReady) {
+            Write-Log "Mailbox not detected after 5 minutes for $UPN." -Level Error
+            Write-Log "Verify the license was saved correctly in the M365 Admin Center." -Level Warn
+        }
+    }
+
+} else {
+    Write-Log "[WhatIf] Would trigger Entra sync, poll for $UPN in Entra ID, prompt for M365 license assignment, and poll for mailbox provisioning." -Level Warn
 }
 
 # ==============================================================================
@@ -907,13 +964,13 @@ foreach ($appEntry in @(
 Write-Divider
 Write-Log "PROVISIONING COMPLETE" -Level Header
 Write-Divider
-Write-Log "Name         : $DisplayName"            -Level Info
-Write-Log "SamAccount   : $SamAccountName"          -Level Info
-Write-Log "UPN          : $UPN"                     -Level Info
-Write-Log "Department   : $Department"              -Level Info
-Write-Log "Site         : $SelectedSite"            -Level Info
-Write-Log "Target OU    : $TargetOU"                -Level Info
-Write-Log "Log File     : $script:LogFile"          -Level Info
+Write-Log "Name         : $DisplayName"   -Level Info
+Write-Log "SamAccount   : $SamAccountName" -Level Info
+Write-Log "UPN          : $UPN"            -Level Info
+Write-Log "Department   : $Department"     -Level Info
+Write-Log "Site         : $SelectedSite"   -Level Info
+Write-Log "Target OU    : $TargetOU"       -Level Info
+Write-Log "Log File     : $script:LogFile" -Level Info
 if ($WhatIfPreference) {
     Write-LogRaw "  *** DRY-RUN COMPLETE -- no changes were written ***" "Yellow"
 }
