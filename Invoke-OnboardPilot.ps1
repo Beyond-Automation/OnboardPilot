@@ -43,6 +43,10 @@
 #  Fix 11 - Replaced WinRM-based AADConnectProvisioningAgent restart with
 #            a Microsoft Graph API sync trigger; eliminates TrustedHosts
 #            and domain-join requirements for the Cloud Sync kick
+#  Fix 12 - Added explicit Import-Module Microsoft.Graph.Applications before
+#            the Cloud Sync Graph API block; Get-MgServicePrincipal and the
+#            synchronization job cmdlets require this sub-module and it is
+#            not auto-loaded by Connect-MgGraph alone
 # ==============================================================================
 
 #Requires -Version 7.0
@@ -879,6 +883,13 @@ if (-not $WhatIfPreference) {
         #   2. Get its active provisioning job
         #   3. POST a /start request to force an immediate cycle
         # Non-fatal if it fails — polling will catch the user on the natural sync schedule.
+        # Ensure the Graph Applications sub-module is loaded (required for
+        # Get-MgServicePrincipal and the synchronization job cmdlets).
+        # Microsoft.Graph.Authentication is already imported via Connect-MgGraph,
+        # but the Applications module is a separate sub-module that must be
+        # explicitly loaded when the full Microsoft.Graph bundle is not installed.
+        Import-Module Microsoft.Graph.Applications -ErrorAction SilentlyContinue
+
         Write-Log "Triggering Entra Cloud Sync cycle via Microsoft Graph API..." -Level Info
         try {
             # Cloud Sync agent app ID is fixed across all tenants
