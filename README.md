@@ -1,19 +1,15 @@
 <div align="center">
 
-![OnboardPilot](assets/onboardpilot-banner.png)
-
-</div>
-
-<div align="center">
-
-<img src="https://img.shields.io/badge/PowerShell-7.0%2B-blue?style=flat-square&logo=powershell" />
-<img src="https://img.shields.io/badge/Platform-Hybrid%20AD%20%2B%20M365-0078D4?style=flat-square&logo=microsoft" />
-<img src="https://img.shields.io/badge/Version-1.0-brightgreen?style=flat-square" />
-<img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" />
+<img src="assets/onboardpilot-banner.png" alt="OnboardPilot by Beyond Automation. From new hire to verified mailbox." width="1280" height="640" />
 
 # OnboardPilot
 
-**Automated new-hire provisioning for hybrid Active Directory + Microsoft 365 environments — one script, guided intake, full audit trail.**
+![PowerShell 7.0+](https://img.shields.io/badge/PowerShell-7.0%2B-blue?style=flat-square&logo=powershell)
+![Platform: Hybrid AD and Microsoft 365](https://img.shields.io/badge/Platform-Hybrid%20AD%20%2B%20M365-0078D4?style=flat-square&logo=microsoft)
+![Version 1.0](https://img.shields.io/badge/Version-1.0-brightgreen?style=flat-square)
+[![MIT License](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
+
+**Guided new-hire provisioning for hybrid Active Directory and Microsoft 365.**
 
 *By [Beyond Automation](https://beyondautomation.io)*
 
