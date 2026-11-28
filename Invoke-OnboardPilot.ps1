@@ -47,6 +47,10 @@
 #            the Cloud Sync Graph API block; Get-MgServicePrincipal and the
 #            synchronization job cmdlets require this sub-module and it is
 #            not auto-loaded by Connect-MgGraph alone
+#  Fix 13 - Added Application.Read.All and Synchronization.ReadWrite.All to
+#            the Connect-MgGraph scope list; without these scopes the Cloud
+#            Sync trigger cmdlets fail with an authentication error even
+#            though a Graph session is active
 # ==============================================================================
 
 #Requires -Version 7.0
@@ -522,7 +526,7 @@ $mgContext = Get-MgContext -ErrorAction SilentlyContinue
 if (-not $mgContext) {
     Write-Log "No active Graph session detected. Connecting to Microsoft Graph..." -Level Warn
     try {
-        Connect-MgGraph -Scopes "User.Read.All","Directory.ReadWrite.All" -NoWelcome -ErrorAction Stop
+        Connect-MgGraph -Scopes "User.Read.All","Directory.ReadWrite.All","Application.Read.All","Synchronization.ReadWrite.All" -NoWelcome -ErrorAction Stop
         Write-Log "Microsoft Graph connected." -Level Success
     } catch {
         Write-Log "Failed to connect to Microsoft Graph: $_" -Level Error
