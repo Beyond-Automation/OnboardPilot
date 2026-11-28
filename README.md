@@ -13,6 +13,8 @@
 
 *By [Beyond Automation](https://beyondautomation.io)*
 
+[Watch the demo](https://beyondautomation.io/journal/automate-employee-onboarding)
+
 </div>
 
 ---
